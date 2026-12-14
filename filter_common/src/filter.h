@@ -48,6 +48,7 @@ public:
     auto BeginFlush() -> HRESULT override;
     auto EndFlush() -> HRESULT override;
     auto StopStreaming() -> HRESULT override;
+    auto STDMETHODCALLTYPE Stop() -> HRESULT override;
 
     // ISpecifyPropertyPages
     auto STDMETHODCALLTYPE GetPages(__RPC__out CAUUID *pPages) -> HRESULT override;
@@ -105,9 +106,25 @@ private:
     bool _isInputMediaTypeChanged = false;
     bool _needReloadScript = false;
 
+    // counts a pending call for the lifetime of the guard
+    struct PendingCallGuard {
+        std::atomic<int> &counter;
+        explicit PendingCallGuard(std::atomic<int> &c) : counter(c) { counter += 1; }
+        ~PendingCallGuard() { counter -= 1; }
+        DISABLE_COPYING(PendingCallGuard)
+    };
+
+    // true if the streaming thread is being waited for by a flush or a stop, see FrameHandler::ChangeOutputFormat()
+    auto IsInterruptionPending() const -> bool { return _pendingUpstreamFlushes > 0 || _pendingStops > 0; }
+
     // number of upstream flushes (e.g. seeking) that have entered BeginFlush() but are not yet in effect
     // a format change in progress on the streaming thread steps aside for them (issue #108)
     std::atomic<int> _pendingUpstreamFlushes = 0;
+
+    // number of Stop() calls in progress
+    // Stop() holds the filter lock while waiting for the streaming thread to leave Receive(), and the downstream may need the filter lock
+    // in ReceiveConnection() during a format change, so such format change steps aside for them too
+    std::atomic<int> _pendingStops = 0;
 
     std::filesystem::path _videoSourcePath;
     std::vector<std::wstring> _videoFilterNames;

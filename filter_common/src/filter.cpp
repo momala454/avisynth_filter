@@ -378,11 +378,7 @@ auto CSynthFilter::Receive(IMediaSample *pSample) -> HRESULT {
 auto CSynthFilter::BeginFlush() -> HRESULT {
     if (IsActive()) {
         // counted until the flush is in effect, see ChangeOutputFormat()
-        struct PendingFlushGuard {
-            std::atomic<int> &counter;
-            explicit PendingFlushGuard(std::atomic<int> &c) : counter(c) { counter += 1; }
-            ~PendingFlushGuard() { counter -= 1; }
-        } pendingFlushGuard(_pendingUpstreamFlushes);
+        const PendingCallGuard pendingFlushGuard(_pendingUpstreamFlushes);
 
         frameHandler->BeginFlush();
     }
@@ -408,6 +404,18 @@ auto CSynthFilter::StopStreaming() -> HRESULT {
     // keep flushing until start streaming
 
     return __super::StopStreaming();
+}
+
+auto STDMETHODCALLTYPE CSynthFilter::Stop() -> HRESULT {
+    /*
+     * Counted before taking the filter lock, until the stop is done.
+     * CTransformFilter::Stop() holds the filter lock while waiting for the streaming thread to leave Receive().
+     * A format change on the streaming thread would then hang in ReceiveConnection(), if the downstream calls back a method of our output pin
+     * that takes the filter lock (e.g. ConnectionMediaType() from madVR). See ChangeOutputFormat().
+     */
+    const PendingCallGuard pendingStopGuard(_pendingStops);
+
+    return __super::Stop();
 }
 
 auto STDMETHODCALLTYPE CSynthFilter::GetPages(__RPC__out CAUUID *pPages) -> HRESULT {
